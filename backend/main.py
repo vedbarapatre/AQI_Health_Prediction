@@ -11,7 +11,7 @@ import time
 
 from app.core.config import settings
 from app.core.database import Database
-from app.api import auth_router, data_router, predictions_router, health_router
+from app.api import auth_router, data_router, predictions_router, health_router, notifications_router
 from app.api.ml import router as ml_router
 from app.api.admin import router as admin_router
 
@@ -109,6 +109,7 @@ app.include_router(predictions_router, prefix="/api")
 app.include_router(ml_router, prefix="/api")
 app.include_router(admin_router, prefix="/api")
 app.include_router(health_router, prefix="/api")
+app.include_router(notifications_router, prefix="/api")
 
 
 # Health check endpoint

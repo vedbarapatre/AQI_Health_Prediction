@@ -151,6 +151,14 @@ export const dataApi = {
     // Get AQI for any city by name (not just predefined ones)
     searchAndGetAQI: (cityName: string) =>
         api.get<SearchAQIResponse>(`/data/search-aqi/${encodeURIComponent(cityName)}`),
+
+    // Get live AQI + all pollutants for user's registered city
+    getUserLocationAQI: (city: string) =>
+        api.get<UserLocationAQI>(`/data/user-location-aqi`, { params: { city } }),
+
+    // Get past 7 days + next 7 days AQI forecast comparison for a city
+    getWeeklyComparison: (city: string) =>
+        api.get<WeeklyComparisonData>(`/data/weekly-comparison`, { params: { city } }),
 };
 
 // City Search Types
@@ -202,6 +210,45 @@ export interface LiveCityAQI {
     longitude: number;
     timestamp: string;
     source: string;
+}
+
+// User Location AQI (personalized city AQI with all pollutants)
+export interface UserLocationAQI {
+    status: string;
+    city: string;
+    aqi: number;
+    bucket: string;
+    pm2_5: number;
+    pm10: number;
+    no2: number;
+    so2: number;
+    o3: number;
+    co: number;
+    nh3: number;
+    latitude: number;
+    longitude: number;
+    timestamp: string;
+    source: string;
+}
+
+// Weekly Comparison (past 7 days + next 7 days forecast)
+export interface WeeklyDayData {
+    date: string;
+    day_label: string;
+    aqi: number;
+    bucket: string;
+    type: "historical" | "forecast";
+    confidence?: number;
+}
+
+export interface WeeklyComparisonData {
+    status: string;
+    city: string;
+    current_aqi: number;
+    current_bucket: string;
+    past_7_days: WeeklyDayData[];
+    next_7_days: WeeklyDayData[];
+    generated_at: string;
 }
 
 export interface LiveAQIResponse {

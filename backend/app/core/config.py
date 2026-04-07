@@ -36,6 +36,14 @@ class Settings(BaseSettings):
     TWILIO_AUTH_TOKEN: Optional[str] = None
     TWILIO_PHONE_NUMBER: Optional[str] = None
     SENDGRID_API_KEY: Optional[str] = None
+
+    # SMTP Email (Gmail)
+    SMTP_HOST: str = "smtp.gmail.com"
+    SMTP_PORT: int = 587
+    SMTP_USER: str = ""
+    SMTP_PASSWORD: str = ""
+    SMTP_FROM_EMAIL: str = ""
+    SMTP_FROM_NAME: str = "AQI Health Alerts"
     
     # AQI Thresholds
     AQI_THRESHOLDS: dict = {

@@ -40,7 +40,7 @@ class HealthRiskPredictor:
             logger.error(f"Error loading model: {e}")
             return False
     
-    def predict_health_risk(
+    async def predict_health_risk(
         self,
         aqi: float,
         pm25: float = 0,
@@ -83,7 +83,7 @@ class HealthRiskPredictor:
         risk_level = self._get_risk_level(adjusted_score)
         
         # Generate recommendations
-        recommendations = self._generate_recommendations(
+        recommendations = await self._generate_recommendations(
             risk_level, aqi, age, health_conditions, is_smoker
         )
         
@@ -121,11 +121,14 @@ class HealthRiskPredictor:
             
             # Get prediction
             prediction = self.model.predict(X_scaled)[0]
-            probabilities = self.model.predict_proba(X_scaled)[0]
             
             # Convert to risk level
             risk_level = self.label_encoder.inverse_transform([prediction])[0]
-            risk_score = max(probabilities) * 100
+            
+            # The base score must represent danger magnitude to be correctly scaled
+            # by user vulnerabilities (age, conditions, smoking).
+            # Model confidence/probabilities should NOT be used as the base risk score.
+            risk_score = self._calculate_base_risk(aqi)
             
             return risk_score, risk_level
         except Exception as e:
@@ -196,7 +199,7 @@ class HealthRiskPredictor:
         else:
             return "Severe"
     
-    def _generate_recommendations(
+    async def _generate_recommendations(
         self,
         risk_level: str,
         aqi: float,
@@ -204,9 +207,51 @@ class HealthRiskPredictor:
         health_conditions: Optional[List[str]],
         is_smoker: bool
     ) -> List[str]:
-        """Generate personalized health recommendations"""
+        """Generate personalized health recommendations dynamically using Gemini API"""
+        try:
+            import google.generativeai as genai
+            genai.configure(api_key="AIzaSyD1yxqlmSo0FgqxJnpdxEqhVOpYAtusm2s")
+            model = genai.GenerativeModel("gemini-2.5-flash")
+            
+            prompt = (
+                f"You are a medical AI assistant providing air quality health recommendations.\n"
+                f"Context:\n"
+                f"Risk Level: {risk_level}\n"
+                f"AQI (Air Quality Index): {aqi}\n"
+                f"User Age: {age if age else 'Unknown'}\n"
+                f"Health Conditions: {', '.join(health_conditions) if health_conditions else 'None'}\n"
+                f"Smoker: {'Yes' if is_smoker else 'No'}\n\n"
+                f"Generate exactly 4-6 bullet points of actionable, highly personalized health advice based on this exact condition mix. "
+                f"Return ONLY the plain text items separated by newlines, with NO markdown formatting, NO bullet point asterisks, and NO introductory text. Each line should be one tip."
+            )
+            
+            response = await model.generate_content_async(prompt)
+            text = response.text.strip()
+            
+            # Parse response into a list and clean up any potential prefixes
+            items = []
+            for line in text.split('\n'):
+                cleaned = line.strip().lstrip('*-•> ').strip()
+                if len(cleaned) > 5:
+                    items.append(cleaned)
+                    
+            if len(items) >= 2:
+                # Prepend an emoji indicator based on risk if not present
+                if risk_level == "Low" and not items[0].startswith("✅"):
+                    items.insert(0, f"✅ Air quality is good (AQI {int(aqi)}).")
+                elif risk_level == "Moderate" and not items[0].startswith("⚠️"):
+                    items.insert(0, f"⚠️ Air quality is moderate (AQI {int(aqi)}).")
+                elif risk_level == "High" and not items[0].startswith("🚨"):
+                    items.insert(0, f"🚨 Air quality is unhealthy (AQI {int(aqi)}). Take precautions.")
+                elif risk_level == "Severe" and not items[0].startswith("🚨"):
+                    items.insert(0, f"🚨 EMERGENCY: Air quality is hazardous (AQI {int(aqi)})!")
+                    
+                return items
+        except Exception as e:
+            logger.error(f"Error generating dynamic recommendations with Gemini: {e}")
+            
+        # Fallback to static recommendations if API fails
         recommendations = []
-        
         if risk_level == "Low":
             recommendations.append("✅ Air quality is good. Safe for all outdoor activities.")
             recommendations.append("Great day for exercise and outdoor recreation.")
@@ -230,14 +275,14 @@ class HealthRiskPredictor:
             if health_conditions:
                 recommendations.append("🏥 Seek medical attention if you experience breathing difficulties.")
         
-        # Age-specific
+        # Age-specific fallback
         if age and (age < 12 or age > 65) and aqi > 100:
             recommendations.append(f"👴👶 Extra caution for {'children' if age < 12 else 'elderly'} - stay indoors.")
         
-        # Smoker-specific
+        # Smoker-specific fallback
         if is_smoker and aqi > 100:
             recommendations.append("🚭 Smoking combined with poor air quality significantly increases health risks.")
-        
+            
         return recommendations
     
     def _get_alert_message(

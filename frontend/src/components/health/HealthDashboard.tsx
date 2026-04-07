@@ -21,12 +21,28 @@ interface HealthRiskData {
     };
 }
 
+interface EmailAlertStatus {
+    email_alerts_enabled: boolean;
+    email_alerts_to: string | null;
+    notify_on: string[];
+}
+
 export default function HealthDashboard() {
     const [loading, setLoading] = useState(true);
     const [error, setError] = useState("");
     const [healthData, setHealthData] = useState<HealthRiskData | null>(null);
     const [isAuthenticated, setIsAuthenticated] = useState(false);
-    const [notificationPermission, setNotificationPermission] = useState<string>("default");
+
+    // Email alert state
+    const [emailStatus, setEmailStatus] = useState<EmailAlertStatus | null>(null);
+    const [showEmailModal, setShowEmailModal] = useState(false);
+    const [emailInput, setEmailInput] = useState("");
+    const [notifyOn, setNotifyOn] = useState<string[]>(["High", "Severe"]);
+    const [emailLoading, setEmailLoading] = useState(false);
+    const [emailMessage, setEmailMessage] = useState<{ type: "success" | "error"; text: string } | null>(null);
+    const [testSending, setTestSending] = useState(false);
+    const [checkAlertLoading, setCheckAlertLoading] = useState(false);
+    const [checkAlertMsg, setCheckAlertMsg] = useState<{ type: "success" | "error"; text: string } | null>(null);
 
     useEffect(() => {
         const token = localStorage.getItem("token");
@@ -37,22 +53,9 @@ export default function HealthDashboard() {
             return;
         }
 
-        // Request notification permission once
-        const requestNotification = async () => {
-            if (typeof window !== 'undefined' && "Notification" in window) {
-                setNotificationPermission(Notification.permission);
-                if (Notification.permission === "default") {
-                    const granted = await NotificationService.requestPermission();
-                    setNotificationPermission(granted ? "granted" : "denied");
-                }
-            }
-        };
-        requestNotification();
-
-        // Fetch health risk
         fetchHealthRisk();
+        fetchEmailStatus();
 
-        // Refresh every 15 minutes
         const interval = setInterval(fetchHealthRisk, 15 * 60 * 1000);
         return () => clearInterval(interval);
     }, []);
@@ -63,16 +66,12 @@ export default function HealthDashboard() {
             if (!token) return;
 
             const API_URL = process.env.NEXT_PUBLIC_API_URL || "http://localhost:8000";
-
             const response = await fetch(`${API_URL}/api/health/my-risk`, {
-                headers: {
-                    "Authorization": `Bearer ${token}`
-                }
+                headers: { Authorization: `Bearer ${token}` },
             });
 
             if (!response.ok) {
                 if (response.status === 401) {
-                    // Token expired
                     localStorage.removeItem("token");
                     localStorage.removeItem("user");
                     setIsAuthenticated(false);
@@ -84,20 +83,91 @@ export default function HealthDashboard() {
             const data: HealthRiskData = await response.json();
             setHealthData(data);
 
-            // Show notification if needed
             if (data.should_notify && data.alert_message) {
-                NotificationService.showHealthAlert(
-                    data.alert_message,
-                    data.aqi,
-                    data.risk_level
-                );
+                NotificationService.showHealthAlert(data.alert_message, data.aqi, data.risk_level);
             }
-
         } catch (err: any) {
             setError(err.message);
         } finally {
             setLoading(false);
         }
+    };
+
+    const fetchEmailStatus = async () => {
+        const status = await NotificationService.getEmailStatus();
+        if (status) {
+            setEmailStatus(status);
+            if (status.email_alerts_to) setEmailInput(status.email_alerts_to);
+            if (status.notify_on?.length) setNotifyOn(status.notify_on);
+        }
+    };
+
+    const handleSubscribe = async () => {
+        if (!emailInput.trim() || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(emailInput)) {
+            setEmailMessage({ type: "error", text: "Please enter a valid email address." });
+            return;
+        }
+        setEmailLoading(true);
+        setEmailMessage(null);
+        try {
+            const result = await NotificationService.subscribeEmail(emailInput.trim(), notifyOn);
+            setEmailMessage({ type: "success", text: result.message });
+            await fetchEmailStatus();
+            setTimeout(() => setShowEmailModal(false), 2000);
+        } catch (e: any) {
+            setEmailMessage({ type: "error", text: e.message || "Subscription failed." });
+        } finally {
+            setEmailLoading(false);
+        }
+    };
+
+    const handleUnsubscribe = async () => {
+        setEmailLoading(true);
+        setEmailMessage(null);
+        try {
+            const result = await NotificationService.unsubscribeEmail();
+            setEmailMessage({ type: "success", text: result.message });
+            await fetchEmailStatus();
+        } catch (e: any) {
+            setEmailMessage({ type: "error", text: e.message || "Failed to unsubscribe." });
+        } finally {
+            setEmailLoading(false);
+        }
+    };
+
+    const handleSendTest = async () => {
+        if (!emailInput.trim()) return;
+        setTestSending(true);
+        setEmailMessage(null);
+        try {
+            const result = await NotificationService.sendTestAlert(emailInput.trim());
+            setEmailMessage({ type: "success", text: result.message });
+        } catch (e: any) {
+            setEmailMessage({ type: "error", text: e.message || "Failed to send test." });
+        } finally {
+            setTestSending(false);
+        }
+    };
+
+    const handleCheckAndAlert = async () => {
+        setCheckAlertLoading(true);
+        setCheckAlertMsg(null);
+        try {
+            const result = await NotificationService.checkAndAlert();
+            setCheckAlertMsg({ type: "success", text: result.message });
+            // Refresh health data after check
+            await fetchHealthRisk();
+        } catch (e: any) {
+            setCheckAlertMsg({ type: "error", text: e.message || "Failed to check risk." });
+        } finally {
+            setCheckAlertLoading(false);
+        }
+    };
+
+    const toggleNotifyLevel = (level: string) => {
+        setNotifyOn((prev) =>
+            prev.includes(level) ? prev.filter((l) => l !== level) : [...prev, level]
+        );
     };
 
     const getRiskColor = (level: string) => {
@@ -120,7 +190,7 @@ export default function HealthDashboard() {
         }
     };
 
-    // Not logged in - show login prompt
+    // ── Not logged in ───────────────────────────────────────────────────────
     if (!isAuthenticated) {
         return (
             <div className="bg-card border border-border/50 rounded-2xl p-6 shadow-lg">
@@ -147,19 +217,17 @@ export default function HealthDashboard() {
         );
     }
 
-    // Loading state
     if (loading) {
         return (
             <div className="bg-card border border-border/50 rounded-2xl p-6 shadow-lg">
                 <div className="flex items-center justify-center py-8">
-                    <div className="animate-spin h-8 w-8 border-4 border-primary border-t-transparent rounded-full"></div>
+                    <div className="animate-spin h-8 w-8 border-4 border-primary border-t-transparent rounded-full" />
                     <span className="ml-3 text-muted-foreground">Analyzing your health risk...</span>
                 </div>
             </div>
         );
     }
 
-    // Error state
     if (error) {
         return (
             <div className="bg-card border border-border/50 rounded-2xl p-6 shadow-lg">
@@ -179,99 +247,327 @@ export default function HealthDashboard() {
 
     if (!healthData) return null;
 
+    // ── Main UI ─────────────────────────────────────────────────────────────
     return (
-        <div className="bg-card border border-border/50 rounded-2xl p-6 shadow-lg">
-            {/* Header */}
-            <div className="flex items-center justify-between mb-4">
-                <h2 className="text-xl font-bold flex items-center gap-2">
-                    <span>🏥</span>
-                    Your Health Risk Assessment
-                </h2>
-                <Link href="/profile" className="text-sm text-primary hover:underline">
-                    Edit Profile →
-                </Link>
-            </div>
+        <>
+            <div className="bg-card border border-border/50 rounded-2xl p-6 shadow-lg">
+                {/* Header */}
+                <div className="flex items-center justify-between mb-4">
+                    <h2 className="text-xl font-bold flex items-center gap-2">
+                        <span>🏥</span>
+                        Your Health Risk Assessment
+                    </h2>
+                    <Link href="/profile" className="text-sm text-primary hover:underline">
+                        Edit Profile →
+                    </Link>
+                </div>
 
-            {/* Risk Level Card */}
-            <div className={`p-4 rounded-xl border-2 ${getRiskColor(healthData.risk_level)} mb-4`}>
-                <div className="flex items-center justify-between">
-                    <div>
-                        <div className="flex items-center gap-2 mb-1">
-                            <span className="text-2xl">{getRiskIcon(healthData.risk_level)}</span>
-                            <span className="text-2xl font-bold">{healthData.risk_level} Risk</span>
+                {/* Risk Level Card */}
+                <div className={`p-4 rounded-xl border-2 ${getRiskColor(healthData.risk_level)} mb-4`}>
+                    <div className="flex items-center justify-between">
+                        <div>
+                            <div className="flex items-center gap-2 mb-1">
+                                <span className="text-2xl">{getRiskIcon(healthData.risk_level)}</span>
+                                <span className="text-2xl font-bold">{healthData.risk_level} Risk</span>
+                            </div>
+                            <p className="text-sm opacity-80">
+                                AQI in {healthData.location}: <strong>{Math.round(healthData.aqi)}</strong>
+                            </p>
                         </div>
-                        <p className="text-sm opacity-80">
-                            AQI in {healthData.location}: <strong>{Math.round(healthData.aqi)}</strong>
-                        </p>
-                    </div>
-                    <div className="text-right">
-                        <div className="text-3xl font-bold">{healthData.risk_score}</div>
-                        <div className="text-xs opacity-70">Risk Score</div>
+                        <div className="text-right">
+                            <div className="text-3xl font-bold">{healthData.risk_score}</div>
+                            <div className="text-xs opacity-70">Risk Score</div>
+                        </div>
                     </div>
                 </div>
-            </div>
 
-            {/* Alert Message */}
-            {healthData.alert_message && (
-                <div className={`p-3 rounded-lg mb-4 ${healthData.risk_level === "Severe" ? "bg-red-500/20 text-red-400 border border-red-500/30" :
-                        "bg-orange-500/20 text-orange-400 border border-orange-500/30"
-                    }`}>
-                    <p className="font-medium">{healthData.alert_message}</p>
-                </div>
-            )}
-
-            {/* Recommendations */}
-            <div className="space-y-2 mb-4">
-                <h3 className="font-semibold text-sm text-muted-foreground">Recommendations for you:</h3>
-                {healthData.recommendations.map((rec, index) => (
-                    <div key={index} className="text-sm p-2 rounded-lg bg-muted/30">
-                        {rec}
+                {/* Alert Message */}
+                {healthData.alert_message && (
+                    <div
+                        className={`p-3 rounded-lg mb-4 ${
+                            healthData.risk_level === "Severe"
+                                ? "bg-red-500/20 text-red-400 border border-red-500/30"
+                                : "bg-orange-500/20 text-orange-400 border border-orange-500/30"
+                        }`}
+                    >
+                        <p className="font-medium">{healthData.alert_message}</p>
                     </div>
-                ))}
-            </div>
+                )}
 
-            {/* Health Profile Summary */}
-            <div className="pt-4 border-t border-border">
-                <h3 className="font-semibold text-sm text-muted-foreground mb-2">Your Health Profile:</h3>
-                <div className="flex flex-wrap gap-2">
-                    {healthData.health_profile.age && (
-                        <span className="px-2 py-1 rounded-full bg-muted text-xs">
-                            Age: {healthData.health_profile.age}
-                        </span>
-                    )}
-                    {healthData.health_profile.conditions.filter(c => c !== "None").map(condition => (
-                        <span key={condition} className="px-2 py-1 rounded-full bg-primary/20 text-primary text-xs">
-                            {condition}
-                        </span>
+                {/* Recommendations */}
+                <div className="space-y-2 mb-4">
+                    <h3 className="font-semibold text-sm text-muted-foreground">Recommendations for you:</h3>
+                    {healthData.recommendations.map((rec, index) => (
+                        <div key={index} className="text-sm p-2 rounded-lg bg-muted/30">
+                            {rec}
+                        </div>
                     ))}
-                    {healthData.health_profile.is_smoker && (
-                        <span className="px-2 py-1 rounded-full bg-orange-500/20 text-orange-500 text-xs">
-                            🚬 Smoker
-                        </span>
-                    )}
                 </div>
-            </div>
 
-            {/* Notification Status */}
-            {notificationPermission !== "granted" && (
-                <div className="mt-4 p-3 rounded-lg bg-blue-500/10 border border-blue-500/30 text-blue-400 text-sm">
-                    <p className="flex items-center gap-2">
-                        <span>🔔</span>
-                        <span>
-                            Enable notifications to receive health alerts.
+                {/* Health Profile Summary */}
+                <div className="pt-4 border-t border-border">
+                    <h3 className="font-semibold text-sm text-muted-foreground mb-2">Your Health Profile:</h3>
+                    <div className="flex flex-wrap gap-2">
+                        {healthData.health_profile.age && (
+                            <span className="px-2 py-1 rounded-full bg-muted text-xs">
+                                Age: {healthData.health_profile.age}
+                            </span>
+                        )}
+                        {healthData.health_profile.conditions
+                            .filter((c) => c !== "None")
+                            .map((condition) => (
+                                <span
+                                    key={condition}
+                                    className="px-2 py-1 rounded-full bg-primary/20 text-primary text-xs"
+                                >
+                                    {condition}
+                                </span>
+                            ))}
+                        {healthData.health_profile.is_smoker && (
+                            <span className="px-2 py-1 rounded-full bg-orange-500/20 text-orange-500 text-xs">
+                                🚬 Smoker
+                            </span>
+                        )}
+                    </div>
+                </div>
+
+                {/* ── Check Risk & Send Alert Button ── */}
+                {emailStatus?.email_alerts_enabled && (
+                    <div className="pt-4">
+                        <button
+                            id="check-risk-alert-btn"
+                            onClick={handleCheckAndAlert}
+                            disabled={checkAlertLoading}
+                            className="w-full flex items-center justify-center gap-2 py-3 px-4 rounded-xl font-semibold text-sm bg-gradient-to-r from-violet-600 to-indigo-600 text-white hover:shadow-lg hover:shadow-violet-500/30 transition-all disabled:opacity-50 disabled:cursor-not-allowed"
+                        >
+                            {checkAlertLoading ? (
+                                <>
+                                    <span className="w-4 h-4 border-2 border-white/30 border-t-white rounded-full animate-spin" />
+                                    Checking live risk...
+                                </>
+                            ) : (
+                                <>
+                                    <span>📡</span>
+                                    Check My Risk &amp; Send Alert
+                                </>
+                            )}
+                        </button>
+                        {checkAlertMsg && (
+                            <div
+                                className={`mt-2 p-3 rounded-xl text-xs font-medium flex items-start gap-2 ${
+                                    checkAlertMsg.type === "success"
+                                        ? "bg-emerald-500/10 border border-emerald-500/30 text-emerald-400"
+                                        : "bg-red-500/10 border border-red-500/30 text-red-400"
+                                }`}
+                            >
+                                {checkAlertMsg.text}
+                            </div>
+                        )}
+                    </div>
+                )}
+
+                {/* ── Email Alert Subscription Banner ── */}
+                <div className="mt-5 pt-4 border-t border-border">
+                    {emailStatus?.email_alerts_enabled ? (
+                        /* Subscribed state */
+                        <div className="flex items-center justify-between p-4 rounded-xl bg-emerald-500/10 border border-emerald-500/30">
+                            <div className="flex items-center gap-3">
+                                <div className="w-9 h-9 rounded-full bg-emerald-500/20 flex items-center justify-center text-lg">
+                                    ✅
+                                </div>
+                                <div>
+                                    <p className="text-sm font-semibold text-emerald-400">Email Alerts Active</p>
+                                    <p className="text-xs text-muted-foreground truncate max-w-[220px]">
+                                        {emailStatus.email_alerts_to}
+                                    </p>
+                                </div>
+                            </div>
+                            <div className="flex gap-2">
+                                <button
+                                    onClick={() => setShowEmailModal(true)}
+                                    className="text-xs px-3 py-1.5 rounded-lg bg-muted/50 hover:bg-muted border border-border transition-colors"
+                                >
+                                    Edit
+                                </button>
+                                <button
+                                    onClick={handleUnsubscribe}
+                                    disabled={emailLoading}
+                                    className="text-xs px-3 py-1.5 rounded-lg text-red-400 bg-red-500/10 hover:bg-red-500/20 border border-red-500/20 transition-colors disabled:opacity-50"
+                                >
+                                    {emailLoading ? "..." : "Unsubscribe"}
+                                </button>
+                            </div>
+                        </div>
+                    ) : (
+                        /* Not subscribed state */
+                        <div className="flex items-center justify-between p-4 rounded-xl bg-blue-500/10 border border-blue-500/30">
+                            <div className="flex items-center gap-3">
+                                <div className="w-9 h-9 rounded-full bg-blue-500/20 flex items-center justify-center text-lg">
+                                    🔔
+                                </div>
+                                <div>
+                                    <p className="text-sm font-semibold text-blue-300">Enable Email Alerts</p>
+                                    <p className="text-xs text-muted-foreground">Get health alerts sent to your inbox</p>
+                                </div>
+                            </div>
                             <button
-                                onClick={async () => {
-                                    const granted = await NotificationService.requestPermission();
-                                    setNotificationPermission(granted ? "granted" : "denied");
-                                }}
-                                className="ml-2 underline hover:no-underline"
+                                id="enable-email-alerts-btn"
+                                onClick={() => setShowEmailModal(true)}
+                                className="text-sm font-semibold px-4 py-2 rounded-lg bg-gradient-to-r from-blue-600 to-indigo-600 text-white hover:shadow-lg hover:shadow-blue-500/30 transition-all"
                             >
                                 Enable Now
                             </button>
-                        </span>
-                    </p>
+                        </div>
+                    )}
+
+                    {/* Unsubscribe feedback */}
+                    {emailMessage && !showEmailModal && (
+                        <p
+                            className={`mt-2 text-xs text-center ${
+                                emailMessage.type === "success" ? "text-emerald-400" : "text-red-400"
+                            }`}
+                        >
+                            {emailMessage.text}
+                        </p>
+                    )}
+                </div>
+            </div>
+
+            {/* ── Email Subscription Modal ── */}
+            {showEmailModal && (
+                <div className="fixed inset-0 z-50 flex items-center justify-center p-4">
+                    {/* Backdrop */}
+                    <div
+                        className="absolute inset-0 bg-black/70 backdrop-blur-sm"
+                        onClick={() => { setShowEmailModal(false); setEmailMessage(null); }}
+                    />
+
+                    {/* Modal */}
+                    <div className="relative z-10 w-full max-w-md bg-card border border-border/80 rounded-2xl shadow-2xl overflow-hidden">
+                        {/* Modal Header */}
+                        <div className="bg-gradient-to-r from-blue-600/20 to-indigo-600/20 border-b border-border px-6 py-5">
+                            <div className="flex items-center justify-between">
+                                <div className="flex items-center gap-3">
+                                    <div className="w-10 h-10 rounded-xl bg-gradient-to-br from-blue-500 to-indigo-600 flex items-center justify-center text-xl shadow-lg">
+                                        📧
+                                    </div>
+                                    <div>
+                                        <h3 className="font-bold text-lg">Email Health Alerts</h3>
+                                        <p className="text-xs text-muted-foreground">Powered by Gmail SMTP</p>
+                                    </div>
+                                </div>
+                                <button
+                                    onClick={() => { setShowEmailModal(false); setEmailMessage(null); }}
+                                    className="w-8 h-8 rounded-lg bg-muted/50 hover:bg-muted flex items-center justify-center text-muted-foreground hover:text-foreground transition-colors"
+                                >
+                                    ✕
+                                </button>
+                            </div>
+                        </div>
+
+                        {/* Modal Body */}
+                        <div className="p-6 space-y-5">
+                            {/* Email Input */}
+                            <div>
+                                <label className="block text-sm font-medium mb-2">
+                                    Your Email Address
+                                </label>
+                                <input
+                                    id="alert-email-input"
+                                    type="email"
+                                    value={emailInput}
+                                    onChange={(e) => setEmailInput(e.target.value)}
+                                    placeholder="you@example.com"
+                                    className="w-full px-4 py-3 rounded-xl bg-muted/50 border border-border focus:outline-none focus:ring-2 focus:ring-blue-500 focus:border-transparent text-sm transition-all"
+                                />
+                            </div>
+
+                            {/* Notify On */}
+                            <div>
+                                <label className="block text-sm font-medium mb-3">
+                                    Alert me when risk is:
+                                </label>
+                                <div className="grid grid-cols-2 gap-2">
+                                    {[
+                                        { level: "Moderate", color: "yellow", icon: "⚠️" },
+                                        { level: "High", color: "orange", icon: "🔶" },
+                                        { level: "Severe", color: "red", icon: "🚨" },
+                                        { level: "Low", color: "green", icon: "✅" },
+                                    ].map(({ level, color, icon }) => {
+                                        const selected = notifyOn.includes(level);
+                                        return (
+                                            <button
+                                                key={level}
+                                                onClick={() => toggleNotifyLevel(level)}
+                                                className={`flex items-center gap-2 px-3 py-2.5 rounded-xl border text-sm font-medium transition-all ${
+                                                    selected
+                                                        ? `bg-${color}-500/20 border-${color}-500/50 text-${color}-400`
+                                                        : "bg-muted/30 border-border text-muted-foreground hover:border-border/80"
+                                                }`}
+                                            >
+                                                <span>{icon}</span>
+                                                {level}
+                                                {selected && <span className="ml-auto text-xs">✓</span>}
+                                            </button>
+                                        );
+                                    })}
+                                </div>
+                            </div>
+
+                            {/* Feedback Message */}
+                            {emailMessage && (
+                                <div
+                                    className={`p-3 rounded-xl text-sm font-medium flex items-center gap-2 ${
+                                        emailMessage.type === "success"
+                                            ? "bg-emerald-500/15 border border-emerald-500/30 text-emerald-400"
+                                            : "bg-red-500/15 border border-red-500/30 text-red-400"
+                                    }`}
+                                >
+                                    <span>{emailMessage.type === "success" ? "✅" : "❌"}</span>
+                                    {emailMessage.text}
+                                </div>
+                            )}
+
+                            {/* Action Buttons */}
+                            <div className="flex gap-3 pt-1">
+                                <button
+                                    id="subscribe-alerts-btn"
+                                    onClick={handleSubscribe}
+                                    disabled={emailLoading}
+                                    className="flex-1 py-3 rounded-xl bg-gradient-to-r from-blue-600 to-indigo-600 text-white font-semibold hover:shadow-lg hover:shadow-blue-500/30 transition-all disabled:opacity-50 disabled:cursor-not-allowed"
+                                >
+                                    {emailLoading ? (
+                                        <span className="flex items-center justify-center gap-2">
+                                            <span className="w-4 h-4 border-2 border-white/30 border-t-white rounded-full animate-spin" />
+                                            Subscribing...
+                                        </span>
+                                    ) : (
+                                        "Subscribe to Alerts"
+                                    )}
+                                </button>
+                                <button
+                                    id="send-test-alert-btn"
+                                    onClick={handleSendTest}
+                                    disabled={testSending || !emailInput}
+                                    title="Send a test alert email"
+                                    className="px-4 py-3 rounded-xl border border-border bg-muted/30 hover:bg-muted text-sm font-medium transition-colors disabled:opacity-40 disabled:cursor-not-allowed"
+                                >
+                                    {testSending ? (
+                                        <span className="w-4 h-4 border-2 border-muted-foreground/30 border-t-muted-foreground rounded-full animate-spin inline-block" />
+                                    ) : (
+                                        "Test 📧"
+                                    )}
+                                </button>
+                            </div>
+
+                            <p className="text-xs text-muted-foreground text-center leading-relaxed">
+                                Alerts are sent via our secure Gmail SMTP server.<br />
+                                You can unsubscribe any time from your dashboard.
+                            </p>
+                        </div>
+                    </div>
                 </div>
             )}
-        </div>
+        </>
     );
 }

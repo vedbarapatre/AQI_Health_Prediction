@@ -19,19 +19,56 @@ router = APIRouter(prefix="/health", tags=["Health"])
 async def get_aqi_for_location(location: str) -> dict:
     """
     Fetch real-time AQI data for a location.
-    Uses the internal data API or external sources.
+    Prioritises live OpenWeatherMap data (same as Search-City), then falls back
+    to the Mongo CSV snapshot, then to a hardcoded city estimate.
     """
+    from ..services.api_fetcher import api_fetcher
+    from ..api.data import calculate_indian_aqi_from_pm25
+
+    # ── 1. Try live OpenWeatherMap (same source as "Search Any City") ──────
     try:
-        # First try to get from our database
+        live = await api_fetcher.fetch_aqi_for_any_city(location)
+        if live:
+            pm25 = live.get("pm2_5")
+            if pm25:
+                indian_aqi = calculate_indian_aqi_from_pm25(pm25)
+            else:
+                owm_aqi = live.get("aqi", 3)
+                indian_aqi = api_fetcher.convert_owm_aqi_to_indian(owm_aqi)
+
+            logger.info(f"Live AQI for {location}: {round(indian_aqi)} (PM2.5={pm25})")
+            return {
+                "aqi": round(indian_aqi),
+                "pm2_5": live.get("pm2_5", 0),
+                "pm10": live.get("pm10", 0),
+                "no2": live.get("no2", 0),
+                "so2": live.get("so2", 0),
+                "o3": live.get("o3", 0),
+                "source": "openweathermap_live",
+            }
+    except Exception as live_err:
+        logger.warning(f"Live API failed for {location}: {live_err}")
+
+    # ── 2. Fall back to MongoDB CSV snapshot ───────────────────────────────
+    try:
         db = Database.get_database()
-        
-        # Search for city in our data (case-insensitive)
+
         city_data = await db.measurements.find_one(
             {"City": {"$regex": f"^{location}$", "$options": "i"}},
             sort=[("Datetime", -1)]
         )
-        
+
+        if not city_data:
+            similar_cities = await db.measurements.distinct("City")
+            for city in similar_cities:
+                if location.lower() in city.lower() or city.lower() in location.lower():
+                    city_data = await db.measurements.find_one(
+                        {"City": city}, sort=[("Datetime", -1)]
+                    )
+                    break
+
         if city_data:
+            logger.info(f"DB snapshot AQI for {location}: {city_data.get('AQI')}")
             return {
                 "aqi": city_data.get("AQI", 150),
                 "pm2_5": city_data.get("PM2.5", 50),
@@ -39,67 +76,31 @@ async def get_aqi_for_location(location: str) -> dict:
                 "no2": city_data.get("NO2", 30),
                 "so2": city_data.get("SO2", 10),
                 "o3": city_data.get("O3", 25),
-                "source": "database"
+                "source": "database",
             }
-        
-        # Try to find similar city names
-        similar_cities = await db.measurements.distinct("City")
-        matching_city = None
-        for city in similar_cities:
-            if location.lower() in city.lower() or city.lower() in location.lower():
-                matching_city = city
-                break
-        
-        if matching_city:
-            city_data = await db.measurements.find_one(
-                {"City": matching_city},
-                sort=[("Datetime", -1)]
-            )
-            if city_data:
-                return {
-                    "aqi": city_data.get("AQI", 150),
-                    "pm2_5": city_data.get("PM2.5", 50),
-                    "pm10": city_data.get("PM10", 80),
-                    "no2": city_data.get("NO2", 30),
-                    "so2": city_data.get("SO2", 10),
-                    "o3": city_data.get("O3", 25),
-                    "source": "database"
-                }
-        
-        # If no data found, try external API
-        # For now, return average AQI based on typical Indian city levels
-        logger.warning(f"No AQI data found for {location}, using estimated values")
-        
-        # Estimate based on common city pollution levels
-        estimated_aqi = 120  # Default moderate-high for Indian cities
-        if any(city in location.lower() for city in ['delhi', 'ncr', 'gurgaon', 'noida']):
-            estimated_aqi = 180
-        elif any(city in location.lower() for city in ['mumbai', 'pune', 'chennai']):
-            estimated_aqi = 100
-        elif any(city in location.lower() for city in ['bangalore', 'bengaluru', 'hyderabad']):
-            estimated_aqi = 80
-        
-        return {
-            "aqi": estimated_aqi,
-            "pm2_5": estimated_aqi * 0.4,
-            "pm10": estimated_aqi * 0.8,
-            "no2": 35,
-            "so2": 12,
-            "o3": 30,
-            "source": "estimated"
-        }
-        
-    except Exception as e:
-        logger.error(f"Error fetching AQI for {location}: {e}")
-        return {
-            "aqi": 100,
-            "pm2_5": 40,
-            "pm10": 70,
-            "no2": 30,
-            "so2": 10,
-            "o3": 25,
-            "source": "fallback"
-        }
+    except Exception as db_err:
+        logger.warning(f"DB lookup failed for {location}: {db_err}")
+
+    # ── 3. Hardcoded city estimate ─────────────────────────────────────────
+    logger.warning(f"No AQI data found for {location}, using estimated values")
+    estimated_aqi = 120
+    loc_lower = location.lower()
+    if any(c in loc_lower for c in ['delhi', 'ncr', 'gurgaon', 'noida']):
+        estimated_aqi = 180
+    elif any(c in loc_lower for c in ['mumbai', 'pune', 'chennai']):
+        estimated_aqi = 100
+    elif any(c in loc_lower for c in ['bangalore', 'bengaluru', 'hyderabad']):
+        estimated_aqi = 80
+
+    return {
+        "aqi": estimated_aqi,
+        "pm2_5": estimated_aqi * 0.4,
+        "pm10": estimated_aqi * 0.8,
+        "no2": 35,
+        "so2": 12,
+        "o3": 30,
+        "source": "estimated",
+    }
 
 
 @router.post("/risk-assessment", response_model=HealthRiskResponse)
@@ -123,7 +124,7 @@ async def assess_health_risk(
             health_conditions_list = [hc.value if hasattr(hc, 'value') else str(hc) for hc in request.health_conditions]
         
         # Predict health risk
-        risk_data = health_predictor.predict_health_risk(
+        risk_data = await health_predictor.predict_health_risk(
             aqi=aqi_data['aqi'],
             pm25=aqi_data.get('pm2_5', 0),
             pm10=aqi_data.get('pm10', 0),
@@ -166,7 +167,7 @@ async def get_my_health_risk(current_user: dict = Depends(get_current_active_use
         aqi_data = await get_aqi_for_location(location)
         
         # Predict health risk
-        risk_data = health_predictor.predict_health_risk(
+        risk_data = await health_predictor.predict_health_risk(
             aqi=aqi_data['aqi'],
             pm25=aqi_data.get('pm2_5', 0),
             pm10=aqi_data.get('pm10', 0),

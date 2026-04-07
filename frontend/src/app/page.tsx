@@ -6,6 +6,8 @@ import { AQITrendChart, ChartSkeleton } from "@/components/charts/Charts";
 import { CitySearchModal } from "@/components/ui/CitySearchModal";
 import { dataApi, getAQIColor, getAQIBucket, LiveCityAQI } from "@/lib/api";
 import HealthDashboard from "@/components/health/HealthDashboard";
+import LocationAQIBanner from "@/components/dashboard/LocationAQIBanner";
+import WeeklyComparisonPanel from "@/components/dashboard/WeeklyComparisonPanel";
 
 interface CityData {
   city: string;
@@ -147,6 +149,10 @@ export default function Dashboard() {
   return (
     <div className="min-h-screen gradient-mesh">
       <div className="container mx-auto px-4 py-8">
+
+        {/* ─── Personalized Location AQI Banner ─── */}
+        <LocationAQIBanner />
+
         {/* Hero Section - Enhanced */}
         <div className="mb-10 animate-fade-in">
           <div className="flex flex-col lg:flex-row lg:items-end lg:justify-between gap-4">
@@ -247,6 +253,11 @@ export default function Dashboard() {
         {/* Health Dashboard - Personalized Risk Assessment */}
         <div className="mb-10 animate-fade-in">
           <HealthDashboard />
+        </div>
+
+        {/* ─── Weekly AQI Forecast + Comparison Panel ─── */}
+        <div className="mb-10 animate-slide-up" style={{ animationDelay: '0.2s' }}>
+          <WeeklyComparisonPanel />
         </div>
 
         {/* Main Content Grid */}
