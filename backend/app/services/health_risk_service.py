@@ -209,8 +209,9 @@ class HealthRiskPredictor:
     ) -> List[str]:
         """Generate personalized health recommendations dynamically using Gemini API"""
         try:
+            import os
             import google.generativeai as genai
-            genai.configure(api_key="AIzaSyD1yxqlmSo0FgqxJnpdxEqhVOpYAtusm2s")
+            genai.configure(api_key=os.getenv("GEMINI_API_KEY", ""))
             model = genai.GenerativeModel("gemini-2.5-flash")
             
             prompt = (
