@@ -56,6 +56,7 @@ async def _send_alert_for_user(user: dict):
         no2=aqi_data.get("no2", 0),
         so2=aqi_data.get("so2", 0),
         o3=aqi_data.get("o3", 0),
+        co=aqi_data.get("co", 0),
         age=age,
         health_conditions=health_conditions,
         is_smoker=is_smoker,
@@ -71,6 +72,8 @@ async def _send_alert_for_user(user: dict):
             risk_level=risk_data["risk_level"],
             alert_message=risk_data.get("alert_message", "Air quality requires your attention."),
             recommendations=risk_data.get("recommendations", []),
+            predicted_diseases=risk_data.get("predicted_diseases", []),
+            triggered_pollutants=risk_data.get("triggered_pollutants", []),
         )
 
 
@@ -167,6 +170,11 @@ async def send_test_alert(
             "Keep windows closed and use an air purifier.",
             "Stay hydrated and avoid strenuous exercise.",
         ],
+        predicted_diseases=["Asthma", "Bronchitis", "Throat Irritation"],
+        triggered_pollutants=[
+            {"pollutant": "PM2.5", "value": 85.0, "threshold": 60, "unit": "µg/m³",
+             "diseases": ["Asthma", "Bronchitis", "Lung Cancer (long-term)"], "description": "Fine particulate"},
+        ],
     )
     return EmailSubscribeResponse(
         success=True,
@@ -199,13 +207,14 @@ async def check_risk_and_send_alert(
 
     aqi_data = await get_aqi_for_location(location)
 
-    risk_data = health_predictor.predict_health_risk(
+    risk_data = await health_predictor.predict_health_risk(
         aqi=aqi_data["aqi"],
         pm25=aqi_data.get("pm2_5", 0),
         pm10=aqi_data.get("pm10", 0),
         no2=aqi_data.get("no2", 0),
         so2=aqi_data.get("so2", 0),
         o3=aqi_data.get("o3", 0),
+        co=aqi_data.get("co", 0),
         age=age,
         health_conditions=health_conditions,
         is_smoker=is_smoker,
@@ -223,6 +232,8 @@ async def check_risk_and_send_alert(
             risk_level=risk_level,
             alert_message=risk_data.get("alert_message", "Air quality requires your attention."),
             recommendations=risk_data.get("recommendations", []),
+            predicted_diseases=risk_data.get("predicted_diseases", []),
+            triggered_pollutants=risk_data.get("triggered_pollutants", []),
         )
         logger.info(f"On-demand alert dispatched to {email} for {location} — {risk_level} (AQI {aqi_data['aqi']})")
         return EmailSubscribeResponse(

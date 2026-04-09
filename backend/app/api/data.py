@@ -91,14 +91,22 @@ async def get_live_aqi():
             if not record:
                 continue
                 
-            # Convert OpenWeatherMap AQI (1-5) to Indian AQI scale
-            owm_aqi = record.get("aqi", 3)
-            indian_aqi = api_fetcher.convert_owm_aqi_to_indian(owm_aqi)
+            # Use composite AQI (max sub-index across all pollutants) — matches CPCB/Sameer app.
+            # The old OWM 1-5 scale is only a rough category, not a real AQI value.
+            pm25 = record.get("pm2_5") or 0
+            pm10 = record.get("pm10") or 0
+            no2  = record.get("no2") or 0
+            so2  = record.get("so2") or 0
+            o3   = record.get("o3") or 0
+            co   = record.get("co") or 0
             
-            # Calculate more accurate AQI from PM2.5 if available
-            pm25 = record.get("pm2_5")
-            if pm25:
-                indian_aqi = calculate_indian_aqi_from_pm25(pm25)
+            indian_aqi = calculate_composite_indian_aqi(
+                pm25=pm25, pm10=pm10, no2=no2, so2=so2, o3=o3, co=co
+            )
+            if indian_aqi == 0:
+                # Fallback if all zeros
+                owm_aqi = record.get("aqi", 3)
+                indian_aqi = api_fetcher.convert_owm_aqi_to_indian(owm_aqi)
             
             # Determine bucket
             bucket = get_aqi_bucket(indian_aqi)
@@ -107,12 +115,12 @@ async def get_live_aqi():
                 "city": record.get("city"),
                 "aqi": round(indian_aqi),
                 "bucket": bucket,
-                "pm2_5": round(record.get("pm2_5", 0), 1),
-                "pm10": round(record.get("pm10", 0), 1),
-                "no2": round(record.get("no2", 0), 2),
-                "so2": round(record.get("so2", 0), 2),
-                "o3": round(record.get("o3", 0), 2),
-                "co": round(record.get("co", 0), 2),
+                "pm2_5": round(pm25, 1),
+                "pm10": round(pm10, 1),
+                "no2": round(no2, 2),
+                "so2": round(so2, 2),
+                "o3": round(o3, 2),
+                "co": round(co, 2),
                 "latitude": record.get("latitude"),
                 "longitude": record.get("longitude"),
                 "timestamp": record.get("timestamp"),
@@ -182,27 +190,91 @@ async def get_live_city_aqi(city: str):
         raise HTTPException(status_code=500, detail=str(e))
 
 
+def _compute_aqi_sub_index(conc: float, breakpoints: list) -> float:
+    """
+    Linear interpolation between CPCB breakpoint pairs.
+    breakpoints: list of (C_lo, C_hi, I_lo, I_hi)
+    """
+    for c_lo, c_hi, i_lo, i_hi in breakpoints:
+        if c_lo <= conc <= c_hi:
+            return ((i_hi - i_lo) / (c_hi - c_lo)) * (conc - c_lo) + i_lo
+    # Beyond last range
+    return 500.0
+
+
 def calculate_indian_aqi_from_pm25(pm25: float) -> float:
     """
-    Calculate Indian AQI from PM2.5 concentration
-    Based on CPCB breakpoints
+    Calculate Indian AQI sub-index from PM2.5 concentration (µg/m³).
+    Uses official CPCB breakpoints (National Ambient Air Quality Standards).
+    Note: This is one pollutant sub-index; true hourly AQI = max of all sub-indices.
+    """
+    # CPCB PM2.5 breakpoints: (C_lo, C_hi, I_lo, I_hi)
+    breakpoints = [
+        (0,   30,  0,   50),   # Good
+        (30,  60,  51,  100),  # Satisfactory
+        (60,  90,  101, 200),  # Moderate
+        (90,  120, 201, 300),  # Poor
+        (120, 250, 301, 400),  # Very Poor
+        (250, 500, 401, 500),  # Severe
+    ]
+    return _compute_aqi_sub_index(max(0, pm25), breakpoints)
+
+
+def calculate_indian_aqi_from_pm10(pm10: float) -> float:
+    """
+    Calculate Indian AQI sub-index from PM10 concentration (µg/m³).
+    CPCB PM10 breakpoints.
     """
     breakpoints = [
-        (0, 30, 0, 50),      # Good
-        (31, 60, 51, 100),   # Satisfactory
-        (61, 90, 101, 200),  # Moderate
-        (91, 120, 201, 300), # Poor
-        (121, 250, 301, 400), # Very Poor
-        (251, 500, 401, 500)  # Severe
+        (0,   50,  0,   50),
+        (50,  100, 51,  100),
+        (100, 250, 101, 200),
+        (250, 350, 201, 300),
+        (350, 430, 301, 400),
+        (430, 600, 401, 500),
     ]
-    
-    for low_conc, high_conc, low_aqi, high_aqi in breakpoints:
-        if low_conc <= pm25 <= high_conc:
-            aqi = ((high_aqi - low_aqi) / (high_conc - low_conc)) * (pm25 - low_conc) + low_aqi
-            return aqi
-    
-    # If PM2.5 exceeds 500
-    return 500
+    return _compute_aqi_sub_index(max(0, pm10), breakpoints)
+
+
+def calculate_composite_indian_aqi(pm25: float = 0, pm10: float = 0,
+                                   no2: float = 0, so2: float = 0,
+                                   o3: float = 0, co: float = 0) -> float:
+    """
+    Compute the Indian AQI as the maximum sub-index across available pollutants.
+    This is how official monitoring stations (CPCB / Sameer app) report AQI —
+    the overall AQI = max of individual pollutant sub-indices.
+    NOTE: CO from OWM is in µg/m³ (divide by 1000 for mg/m³ used in CPCB).
+    """
+    sub_indices = []
+
+    if pm25 and pm25 > 0:
+        sub_indices.append(calculate_indian_aqi_from_pm25(pm25))
+    if pm10 and pm10 > 0:
+        sub_indices.append(calculate_indian_aqi_from_pm10(pm10))
+
+    # NO2 breakpoints (µg/m³)
+    no2_bp = [(0,40,0,50),(40,80,51,100),(80,180,101,200),(180,280,201,300),(280,400,301,400),(400,800,401,500)]
+    if no2 and no2 > 0:
+        sub_indices.append(_compute_aqi_sub_index(no2, no2_bp))
+
+    # SO2 breakpoints (µg/m³)
+    so2_bp = [(0,40,0,50),(40,80,51,100),(80,380,101,200),(380,800,201,300),(800,1600,301,400),(1600,2800,401,500)]
+    if so2 and so2 > 0:
+        sub_indices.append(_compute_aqi_sub_index(so2, so2_bp))
+
+    # O3 breakpoints (µg/m³)
+    o3_bp = [(0,50,0,50),(50,100,51,100),(100,168,101,200),(168,208,201,300),(208,748,301,400),(748,1000,401,500)]
+    if o3 and o3 > 0:
+        sub_indices.append(_compute_aqi_sub_index(o3, o3_bp))
+
+    # CO from OWM is µg/m³; CPCB uses mg/m³ → divide by 1000
+    # CO breakpoints (mg/m³): (1,2,0,50),(2,4,51,100),(4,10,101,200),(10,17,201,300),(17,34,301,400),(34,50,401,500)
+    if co and co > 0:
+        co_mgm3 = co / 1000.0
+        co_bp = [(0,1,0,50),(1,2,51,100),(2,10,101,200),(10,17,201,300),(17,34,301,400),(34,50,401,500)]
+        sub_indices.append(_compute_aqi_sub_index(co_mgm3, co_bp))
+
+    return max(sub_indices) if sub_indices else 0.0
 
 
 def get_aqi_bucket(aqi: float) -> str:
@@ -252,7 +324,7 @@ async def search_and_get_aqi(city_name: str):
     This allows users to get AQI for ANY city in India, not just predefined ones
     """
     try:
-        result = await api_fetcher.fetch_aqi_for_any_city(city_name)
+        result = await api_fetcher.fetch_best_aqi(city_name)
         
         if not result:
             raise HTTPException(
@@ -260,14 +332,25 @@ async def search_and_get_aqi(city_name: str):
                 detail=f"Could not find city '{city_name}' or fetch its AQI data. Try a different spelling or city name."
             )
         
-        # Convert and enhance
-        owm_aqi = result.get("aqi", 3)
-        pm25 = result.get("pm2_5")
-        
-        if pm25:
-            indian_aqi = calculate_indian_aqi_from_pm25(pm25)
+        # Determine AQI based on source
+        if result.get("source") == "waqi":
+            indian_aqi = result.get("aqi")
         else:
-            indian_aqi = api_fetcher.convert_owm_aqi_to_indian(owm_aqi)
+            # Use composite Indian AQI (max sub-index) for OWM
+            pm25 = result.get("pm2_5") or 0
+            pm10 = result.get("pm10") or 0
+            no2  = result.get("no2") or 0
+            so2  = result.get("so2") or 0
+            o3   = result.get("o3") or 0
+            co   = result.get("co") or 0
+            
+            indian_aqi = calculate_composite_indian_aqi(
+                pm25=pm25, pm10=pm10, no2=no2, so2=so2, o3=o3, co=co
+            )
+            
+            if indian_aqi == 0:
+                owm_aqi = result.get("aqi", 3)
+                indian_aqi = api_fetcher.convert_owm_aqi_to_indian(owm_aqi)
         
         bucket = get_aqi_bucket(indian_aqi)
         
@@ -276,17 +359,16 @@ async def search_and_get_aqi(city_name: str):
             "city": result.get("city"),
             "aqi": round(indian_aqi),
             "bucket": bucket,
-            "pm2_5": round(result.get("pm2_5", 0), 1),
-            "pm10": round(result.get("pm10", 0), 1),
-            "no2": round(result.get("no2", 0), 2),
-            "so2": round(result.get("so2", 0), 2),
-            "o3": round(result.get("o3", 0), 2),
-            "co": round(result.get("co", 0), 2),
-            "nh3": round(result.get("nh3", 0), 2),
+            "pm2_5": round(result.get("pm2_5") or 0, 1),
+            "pm10": round(result.get("pm10") or 0, 1),
+            "no2": round(result.get("no2") or 0, 2),
+            "so2": round(result.get("so2") or 0, 2),
+            "o3": round(result.get("o3") or 0, 2),
+            "co": round(result.get("co") or 0, 2),
             "latitude": result.get("latitude"),
             "longitude": result.get("longitude"),
             "timestamp": result.get("timestamp"),
-            "source": "openweathermap"
+            "source": result.get("source", "unknown")
         }
     except HTTPException:
         raise
@@ -303,7 +385,7 @@ async def get_user_location_aqi(
     Works for ANY Indian city (uses geocoding for cities not in predefined list).
     """
     try:
-        result = await api_fetcher.fetch_aqi_for_any_city(city)
+        result = await api_fetcher.fetch_best_aqi(city)
 
         if not result:
             raise HTTPException(
@@ -311,13 +393,25 @@ async def get_user_location_aqi(
                 detail=f"Could not find or fetch AQI for city '{city}'. Try a different spelling."
             )
 
-        owm_aqi = result.get("aqi", 3)
-        pm25 = result.get("pm2_5")
-
-        if pm25:
-            indian_aqi = calculate_indian_aqi_from_pm25(pm25)
+        # Determine AQI based on source
+        if result.get("source") == "waqi":
+            indian_aqi = result.get("aqi")
         else:
-            indian_aqi = api_fetcher.convert_owm_aqi_to_indian(owm_aqi)
+            # Use composite Indian AQI (max sub-index) for OWM
+            pm25 = result.get("pm2_5") or 0
+            pm10 = result.get("pm10") or 0
+            no2  = result.get("no2") or 0
+            so2  = result.get("so2") or 0
+            o3   = result.get("o3") or 0
+            co   = result.get("co") or 0
+            
+            indian_aqi = calculate_composite_indian_aqi(
+                pm25=pm25, pm10=pm10, no2=no2, so2=so2, o3=o3, co=co
+            )
+            
+            if indian_aqi == 0:
+                owm_aqi = result.get("aqi", 3)
+                indian_aqi = api_fetcher.convert_owm_aqi_to_indian(owm_aqi)
 
         bucket = get_aqi_bucket(indian_aqi)
 
@@ -326,17 +420,16 @@ async def get_user_location_aqi(
             "city": result.get("city", city),
             "aqi": round(indian_aqi),
             "bucket": bucket,
-            "pm2_5": round(result.get("pm2_5", 0) or 0, 1),
-            "pm10": round(result.get("pm10", 0) or 0, 1),
-            "no2": round(result.get("no2", 0) or 0, 2),
-            "so2": round(result.get("so2", 0) or 0, 2),
-            "o3": round(result.get("o3", 0) or 0, 2),
-            "co": round(result.get("co", 0) or 0, 2),
-            "nh3": round(result.get("nh3", 0) or 0, 2),
+            "pm2_5": round(result.get("pm2_5") or 0, 1),
+            "pm10": round(result.get("pm10") or 0, 1),
+            "no2": round(result.get("no2") or 0, 2),
+            "so2": round(result.get("so2") or 0, 2),
+            "o3": round(result.get("o3") or 0, 2),
+            "co": round(result.get("co") or 0, 2),
             "latitude": result.get("latitude"),
             "longitude": result.get("longitude"),
             "timestamp": result.get("timestamp"),
-            "source": "openweathermap"
+            "source": result.get("source", "unknown")
         }
     except HTTPException:
         raise

@@ -53,6 +53,8 @@ class EmailService:
         risk_level: str,
         alert_message: str,
         recommendations: List[str],
+        predicted_diseases: Optional[List[str]] = None,
+        triggered_pollutants: Optional[List[dict]] = None,
     ) -> str:
         risk_color = self._get_risk_color(risk_level)
         aqi_color = self._get_aqi_color(aqi)
@@ -67,6 +69,55 @@ class EmailService:
             f'<li style="margin-bottom:8px;color:#d1d5db;">{rec}</li>'
             for rec in recommendations
         )
+
+        # ── Build disease section
+        disease_html = ""
+        if predicted_diseases:
+            disease_tags = "".join(
+                f'<span style="display:inline-block;background:rgba(239,68,68,0.2);border:1px solid rgba(239,68,68,0.5);'
+                f'color:#fca5a5;border-radius:6px;padding:4px 10px;margin:3px;font-size:12px;">'
+                f'&#9888; {d}</span>'
+                for d in predicted_diseases
+            )
+            disease_html = f"""
+          <!-- Predicted Diseases -->
+          <tr>
+            <td style="background:#1e293b;padding:4px 32px 20px;border-left:1px solid #1e3a5f;border-right:1px solid #1e3a5f;">
+              <div style="background:rgba(239,68,68,0.08);border:1px solid rgba(239,68,68,0.25);border-radius:10px;padding:16px;">
+                <p style="margin:0 0 10px;color:#f87171;font-size:13px;font-weight:700;">
+                  🦠 Predicted Health Risks Based on Current Pollution Levels
+                </p>
+                <div style="line-height:2;">{disease_tags}</div>
+              </div>
+            </td>
+          </tr>"""
+
+        # ── Build triggered pollutants section
+        pollutant_html = ""
+        if triggered_pollutants:
+            pollutant_rows = "".join(
+                f'<tr>'
+                f'<td style="color:#94a3b8;font-size:12px;padding:4px 8px;"><b style="color:#f87171;">{p["pollutant"]}</b></td>'
+                f'<td style="color:#fbbf24;font-size:12px;padding:4px 8px;">{p["value"]} {p["unit"]} (limit: {p["threshold"]})</td>'
+                f'<td style="color:#cbd5e1;font-size:12px;padding:4px 8px;">{" • ".join(p["diseases"][:2])}</td>'
+                f'</tr>'
+                for p in triggered_pollutants
+            )
+            pollutant_html = f"""
+          <!-- Pollutant Details -->
+          <tr>
+            <td style="background:#1e293b;padding:4px 32px 16px;border-left:1px solid #1e3a5f;border-right:1px solid #1e3a5f;">
+              <p style="margin:0 0 8px;color:#60a5fa;font-size:13px;font-weight:600;">🧪 Pollutants Exceeding Safe Limits</p>
+              <table width="100%" style="border-collapse:collapse;">
+                <tr style="background:#0f172a;">
+                  <th style="color:#64748b;font-size:11px;text-align:left;padding:6px 8px;">Pollutant</th>
+                  <th style="color:#64748b;font-size:11px;text-align:left;padding:6px 8px;">Level</th>
+                  <th style="color:#64748b;font-size:11px;text-align:left;padding:6px 8px;">Associated Diseases</th>
+                </tr>
+                {pollutant_rows}
+              </table>
+            </td>
+          </tr>"""
 
         return f"""
 <!DOCTYPE html>
@@ -140,12 +191,15 @@ class EmailService:
           <!-- Recommendations -->
           <tr>
             <td style="background:#1e293b;padding:0 32px 24px;border-left:1px solid #1e3a5f;border-right:1px solid #1e3a5f;">
-              <h3 style="margin:0 0 12px;color:#f8fafc;font-size:15px;font-weight:600;">💡 Recommendations for You</h3>
+              <h3 style="margin:0 0 12px;color:#f8fafc;font-size:15px;font-weight:600;">&#128161; Recommendations for You</h3>
               <ul style="margin:0;padding-left:20px;">
                 {rec_items}
               </ul>
             </td>
           </tr>
+
+          {disease_html}
+          {pollutant_html}
 
           <!-- Footer -->
           <tr>
@@ -176,6 +230,8 @@ class EmailService:
         risk_level: str,
         alert_message: str,
         recommendations: List[str],
+        predicted_diseases: Optional[List[str]] = None,
+        triggered_pollutants: Optional[List[dict]] = None,
     ) -> bool:
         """Send a health alert email via Gmail SMTP."""
         try:
@@ -191,6 +247,8 @@ class EmailService:
                 risk_level=risk_level,
                 alert_message=alert_message,
                 recommendations=recommendations,
+                predicted_diseases=predicted_diseases,
+                triggered_pollutants=triggered_pollutants,
             )
 
             plain_body = (
@@ -199,6 +257,7 @@ class EmailService:
                 f"Current AQI: {int(aqi)}\n"
                 f"Risk Level: {risk_level}\n\n"
                 f"Alert: {alert_message}\n\n"
+                f"Predicted Health Risks: {', '.join(predicted_diseases) if predicted_diseases else 'None'}\n\n"
                 f"Recommendations:\n" + "\n".join(f"- {r}" for r in recommendations)
             )
 

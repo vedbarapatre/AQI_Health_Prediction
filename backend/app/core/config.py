@@ -30,6 +30,7 @@ class Settings(BaseSettings):
     OPENWEATHER_API_KEY: Optional[str] = None  # OpenWeatherMap API key
     NASA_API_KEY: Optional[str] = None
     CPCB_API_KEY: Optional[str] = None
+    WAQI_API_TOKEN: Optional[str] = None
     
     # Notifications (optional)
     TWILIO_ACCOUNT_SID: Optional[str] = None

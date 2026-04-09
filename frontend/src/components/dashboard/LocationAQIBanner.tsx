@@ -335,7 +335,7 @@ export default function LocationAQIBanner() {
                         month: "short",
                       })
                     : "Just now"}
-                  {" · "}Source: OpenWeatherMap
+                  {" · "}Source: {aqiData.source === "waqi" ? "Official Ground Station (WAQI)" : "OpenWeatherMap"}
                 </p>
               </div>
             </div>

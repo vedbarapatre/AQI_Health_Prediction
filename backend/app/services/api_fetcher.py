@@ -29,6 +29,9 @@ class APIFetcher:
     CPCB_BASE_URL = "https://api.data.gov.in/resource"
     CPCB_RESOURCE_ID = "3b01bcb8-0b14-4abf-b6f2-c1bfd384ba69"  # AQI resource
     
+    # WAQI API (aqicn.org)
+    WAQI_BASE_URL = "https://api.waqi.info/feed"
+    
     # Major Indian cities with coordinates
     INDIAN_CITIES = {
         "Delhi": (28.6139, 77.2090),
@@ -47,6 +50,7 @@ class APIFetcher:
         self.owm_api_key = settings.OPENWEATHER_API_KEY
         self.nasa_api_key = settings.NASA_API_KEY
         self.cpcb_api_key = settings.CPCB_API_KEY
+        self.waqi_api_token = settings.WAQI_API_TOKEN
     
     async def fetch_openweathermap_current(
         self, lat: float, lon: float
@@ -201,6 +205,61 @@ class APIFetcher:
         except httpx.HTTPError as e:
             logger.error(f"OpenWeatherMap history API error: {e}")
             return None
+    
+    async def fetch_waqi_data(self, city: str) -> Optional[Dict[str, Any]]:
+        """
+        Fetch real-time station data from WAQI (aqicn.org)
+        This is HIGHLY ACCURATE as it pulls from official ground stations (CPCB).
+        """
+        if not self.waqi_api_token or "your_token" in self.waqi_api_token:
+            return None
+            
+        try:
+            async with httpx.AsyncClient() as client:
+                url = f"{self.WAQI_BASE_URL}/{city}/"
+                response = await client.get(
+                    url,
+                    params={"token": self.waqi_api_token},
+                    timeout=30.0
+                )
+                response.raise_for_status()
+                data = response.json()
+                
+                if data.get("status") == "ok":
+                    d = data["data"]
+                    iaqi = d.get("iaqi", {})
+                    
+                    return {
+                        "aqi": d.get("aqi"),
+                        "city": d.get("city", {}).get("name"),
+                        "pm2_5": iaqi.get("pm25", {}).get("v"),
+                        "pm10": iaqi.get("pm10", {}).get("v"),
+                        "no2": iaqi.get("no2", {}).get("v"),
+                        "so2": iaqi.get("so2", {}).get("v"),
+                        "co": iaqi.get("co", {}).get("v", 0) * 1000, # Convert to µg/m³ for our logic
+                        "o3": iaqi.get("o3", {}).get("v"),
+                        "timestamp": datetime.now(),
+                        "source": "waqi"
+                    }
+                return None
+        except Exception as e:
+            logger.error(f"WAQI API error for {city}: {e}")
+            return None
+
+    async def fetch_best_aqi(self, city_name: str) -> Optional[Dict[str, Any]]:
+        """
+        Fetch AQI prioritizing WAQI (Ground Stations) first, 
+        then falling back to OpenWeatherMap (Models).
+        """
+        # 1. Try WAQI first for accuracy
+        waqi_data = await self.fetch_waqi_data(city_name)
+        if waqi_data:
+            logger.info(f"Fetched ACCURATE ground-station data for {city_name} from WAQI")
+            return waqi_data
+            
+        # 2. Fallback to OpenWeatherMap
+        logger.info(f"WAQI not available for {city_name}, falling back to OWM")
+        return await self.fetch_aqi_for_any_city(city_name)
     
     async def fetch_cpcb_data(
         self, city: Optional[str] = None, limit: int = 100

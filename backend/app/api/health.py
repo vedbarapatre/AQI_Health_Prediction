@@ -23,20 +23,28 @@ async def get_aqi_for_location(location: str) -> dict:
     to the Mongo CSV snapshot, then to a hardcoded city estimate.
     """
     from ..services.api_fetcher import api_fetcher
-    from ..api.data import calculate_indian_aqi_from_pm25
+    from ..api.data import calculate_composite_indian_aqi, calculate_indian_aqi_from_pm25
 
-    # ── 1. Try live OpenWeatherMap (same source as "Search Any City") ──────
+    # ── 1. Try Live API (WAQI for Accuracy, OWM as Fallback) ──────
     try:
-        live = await api_fetcher.fetch_aqi_for_any_city(location)
+        live = await api_fetcher.fetch_best_aqi(location)
         if live:
-            pm25 = live.get("pm2_5")
-            if pm25:
-                indian_aqi = calculate_indian_aqi_from_pm25(pm25)
+            # If source is WAQI, it's already using official AQI
+            if live.get("source") == "waqi":
+                indian_aqi = live.get("aqi")
             else:
-                owm_aqi = live.get("aqi", 3)
-                indian_aqi = api_fetcher.convert_owm_aqi_to_indian(owm_aqi)
+                # If OWM, we need our composite logic
+                pm25 = live.get("pm2_5") or 0
+                pm10 = live.get("pm10") or 0
+                no2  = live.get("no2") or 0
+                so2  = live.get("so2") or 0
+                o3   = live.get("o3") or 0
+                co   = live.get("co") or 0
+                indian_aqi = calculate_composite_indian_aqi(pm25=pm25, pm10=pm10, no2=no2, so2=so2, o3=o3, co=co)
+                if indian_aqi == 0:
+                    indian_aqi = api_fetcher.convert_owm_aqi_to_indian(live.get("aqi", 3))
 
-            logger.info(f"Live AQI for {location}: {round(indian_aqi)} (PM2.5={pm25})")
+            logger.info(f"Accurate AQI for {location}: {round(indian_aqi)} (Source: {live.get('source')})")
             return {
                 "aqi": round(indian_aqi),
                 "pm2_5": live.get("pm2_5", 0),
@@ -44,7 +52,8 @@ async def get_aqi_for_location(location: str) -> dict:
                 "no2": live.get("no2", 0),
                 "so2": live.get("so2", 0),
                 "o3": live.get("o3", 0),
-                "source": "openweathermap_live",
+                "co": live.get("co", 0),
+                "source": live.get("source"),
             }
     except Exception as live_err:
         logger.warning(f"Live API failed for {location}: {live_err}")
@@ -76,6 +85,7 @@ async def get_aqi_for_location(location: str) -> dict:
                 "no2": city_data.get("NO2", 30),
                 "so2": city_data.get("SO2", 10),
                 "o3": city_data.get("O3", 25),
+                "co": city_data.get("CO", 0),
                 "source": "database",
             }
     except Exception as db_err:
@@ -99,6 +109,7 @@ async def get_aqi_for_location(location: str) -> dict:
         "no2": 35,
         "so2": 12,
         "o3": 30,
+        "co": 0,
         "source": "estimated",
     }
 
@@ -131,6 +142,7 @@ async def assess_health_risk(
             no2=aqi_data.get('no2', 0),
             so2=aqi_data.get('so2', 0),
             o3=aqi_data.get('o3', 0),
+            co=aqi_data.get('co', 0),
             age=request.age,
             health_conditions=health_conditions_list,
             is_smoker=request.is_smoker or False
@@ -142,7 +154,10 @@ async def assess_health_risk(
             aqi=aqi_data['aqi'],
             location=request.location,
             recommendations=risk_data['recommendations'],
-            alert_message=risk_data.get('alert_message')
+            alert_message=risk_data.get('alert_message'),
+            predicted_diseases=risk_data.get('predicted_diseases', []),
+            triggered_pollutants=risk_data.get('triggered_pollutants', []),
+            has_harmful_pollutants=risk_data.get('has_harmful_pollutants', False),
         )
         
     except Exception as e:
@@ -174,6 +189,7 @@ async def get_my_health_risk(current_user: dict = Depends(get_current_active_use
             no2=aqi_data.get('no2', 0),
             so2=aqi_data.get('so2', 0),
             o3=aqi_data.get('o3', 0),
+            co=aqi_data.get('co', 0),
             age=age,
             health_conditions=health_conditions,
             is_smoker=is_smoker
@@ -189,6 +205,9 @@ async def get_my_health_risk(current_user: dict = Depends(get_current_active_use
             "recommendations": risk_data['recommendations'],
             "alert_message": risk_data.get('alert_message'),
             "should_notify": risk_data.get('should_notify', False),
+            "predicted_diseases": risk_data.get('predicted_diseases', []),
+            "triggered_pollutants": risk_data.get('triggered_pollutants', []),
+            "has_harmful_pollutants": risk_data.get('has_harmful_pollutants', False),
             "health_profile": {
                 "age": age,
                 "conditions": health_conditions,

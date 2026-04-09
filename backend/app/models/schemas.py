@@ -93,6 +93,15 @@ class HealthRiskRequest(BaseModel):
     is_smoker: Optional[bool] = None
 
 
+class DiseasePollutantDetail(BaseModel):
+    pollutant: str
+    value: float
+    threshold: float
+    unit: str
+    diseases: List[str]
+    description: str
+
+
 class HealthRiskResponse(BaseModel):
     risk_level: HealthRisk
     risk_score: float
@@ -100,6 +109,9 @@ class HealthRiskResponse(BaseModel):
     location: str
     recommendations: List[str]
     alert_message: Optional[str] = None
+    predicted_diseases: Optional[List[str]] = None
+    triggered_pollutants: Optional[List[DiseasePollutantDetail]] = None
+    has_harmful_pollutants: Optional[bool] = None
 
 
 class LoginRequest(BaseModel):

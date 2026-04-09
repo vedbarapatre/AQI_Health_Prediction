@@ -4,6 +4,15 @@ import { useState, useEffect } from "react";
 import Link from "next/link";
 import { NotificationService } from "@/services/notificationService";
 
+interface DiseasePollutantDetail {
+    pollutant: string;
+    value: number;
+    threshold: number;
+    unit: string;
+    diseases: string[];
+    description: string;
+}
+
 interface HealthRiskData {
     user: string;
     location: string;
@@ -14,6 +23,9 @@ interface HealthRiskData {
     recommendations: string[];
     alert_message: string | null;
     should_notify: boolean;
+    predicted_diseases?: string[];
+    triggered_pollutants?: DiseasePollutantDetail[];
+    has_harmful_pollutants?: boolean;
     health_profile: {
         age: number | null;
         conditions: string[];
@@ -295,14 +307,67 @@ export default function HealthDashboard() {
                 )}
 
                 {/* Recommendations */}
-                <div className="space-y-2 mb-4">
+                <div className="space-y-2 mb-6">
                     <h3 className="font-semibold text-sm text-muted-foreground">Recommendations for you:</h3>
                     {healthData.recommendations.map((rec, index) => (
-                        <div key={index} className="text-sm p-2 rounded-lg bg-muted/30">
+                        <div key={index} className="text-sm p-3 rounded-lg bg-muted/30 border border-border/30 flex items-start gap-3">
+                            <span className="text-primary mt-0.5">•</span>
                             {rec}
                         </div>
                     ))}
                 </div>
+
+                {/* --- Predicted Diseases Section --- */}
+                {healthData.predicted_diseases && healthData.predicted_diseases.length > 0 && (
+                    <div className="mb-6 p-4 rounded-xl bg-red-500/5 border border-red-500/20">
+                        <h3 className="text-sm font-bold text-red-400 mb-3 flex items-center gap-2">
+                            🦠 Predicted Health Risks (Evidence-based)
+                        </h3>
+                        <div className="flex flex-wrap gap-2">
+                            {healthData.predicted_diseases.map((disease) => (
+                                <span 
+                                    key={disease} 
+                                    className="px-3 py-1.5 rounded-lg bg-red-500/10 border border-red-500/30 text-red-300 text-xs font-semibold shadow-sm"
+                                >
+                                    ⚠️ {disease}
+                                </span>
+                            ))}
+                        </div>
+                    </div>
+                )}
+
+                {/* --- Triggered Pollutants Detail --- */}
+                {healthData.triggered_pollutants && healthData.triggered_pollutants.length > 0 && (
+                    <div className="mb-6 space-y-3">
+                        <h3 className="text-sm font-semibold text-muted-foreground">Detailed Pollutant Analysis:</h3>
+                        <div className="grid gap-3">
+                            {healthData.triggered_pollutants.map((pollutant, idx) => (
+                                <div key={idx} className="p-3 rounded-xl bg-orange-500/10 border border-orange-500/20">
+                                    <div className="flex justify-between items-start mb-2">
+                                        <div className="flex items-center gap-2">
+                                            <span className="font-bold text-orange-400">{pollutant.pollutant}</span>
+                                            <span className="text-[10px] px-2 py-0.5 rounded-full bg-orange-500/20 text-orange-300 border border-orange-500/30 uppercase">
+                                                Exceeding Limit
+                                            </span>
+                                        </div>
+                                        <div className="text-right">
+                                            <span className="text-sm font-bold text-white">{pollutant.value} {pollutant.unit}</span>
+                                            <p className="text-[10px] text-muted-foreground">Safe: {pollutant.threshold} {pollutant.unit}</p>
+                                        </div>
+                                    </div>
+                                    <p className="text-xs text-muted-foreground italic mb-2">"{pollutant.description}"</p>
+                                    <div className="flex flex-wrap gap-1.5">
+                                        {pollutant.diseases.map((d, dIdx) => (
+                                            <span key={dIdx} className="text-[10px] font-medium text-red-300/80">
+                                                # {d}
+                                            </span>
+                                        ))}
+                                    </div>
+                                </div>
+                            ))}
+                        </div>
+                    </div>
+                )}
 
                 {/* Health Profile Summary */}
                 <div className="pt-4 border-t border-border">

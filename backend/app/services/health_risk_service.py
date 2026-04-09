@@ -1,14 +1,106 @@
 """
 Health Risk Prediction Service
 Uses trained ML model to predict health risks based on user profile and AQI
+Includes pollutant-based disease prediction based on CPCB/evidence-based thresholds.
 """
 import numpy as np
 from pathlib import Path
 import pickle
-from typing import Dict, List, Optional
+from typing import Dict, List, Optional, Tuple
 import logging
 
 logger = logging.getLogger(__name__)
+
+# ──────────────────────────────────────────────────────────────────
+# Evidence-based pollutant → disease mapping (from CPCB reference)
+# ──────────────────────────────────────────────────────────────────
+POLLUTANT_DISEASE_MAP = {
+    # (pollutant_key, harmful_threshold_µg_m3_or_mg_m3, diseases_list)
+    "pm25": {
+        "threshold": 60,
+        "unit": "µg/m³",
+        "diseases": ["Asthma", "Bronchitis", "Lung Cancer (long-term)", "Heart Disease"],
+        "description": "Fine particulate matter (PM2.5) penetrates deep into lungs"
+    },
+    "pm10": {
+        "threshold": 100,
+        "unit": "µg/m³",
+        "diseases": ["Throat Irritation", "Cough", "Respiratory Issues"],
+        "description": "Coarse particulate matter irritates the upper respiratory tract"
+    },
+    "no2": {
+        "threshold": 80,
+        "unit": "µg/m³",
+        "diseases": ["Lung Inflammation", "Asthma Worsening", "Respiratory Infections"],
+        "description": "Nitrogen dioxide inflames airways and worsens asthma"
+    },
+    "so2": {
+        "threshold": 80,
+        "unit": "µg/m³",
+        "diseases": ["Breathing Difficulty", "Eye Irritation", "Bronchospasm"],
+        "description": "Sulphur dioxide causes bronchoconstriction and eye/skin irritation"
+    },
+    "co": {
+        "threshold": 2,  # mg/m³ — OWM returns µg/m³, converted below
+        "threshold_raw_ugm3": 2000,  # OWM unit: µg/m³
+        "unit": "mg/m³",
+        "diseases": ["Headache", "Dizziness", "Oxygen Deficiency", "Cardiovascular Stress"],
+        "description": "Carbon monoxide displaces oxygen in blood"
+    },
+    "o3": {
+        "threshold": 100,
+        "unit": "µg/m³",
+        "diseases": ["Chest Pain", "Lung Irritation", "Reduced Lung Function"],
+        "description": "Ground-level ozone irritates airways and triggers chest pain"
+    },
+}
+
+
+def get_diseases_from_pollutants(
+    pm25: float = 0,
+    pm10: float = 0,
+    no2: float = 0,
+    so2: float = 0,
+    co: float = 0,      # OWM returns µg/m³ for CO
+    o3: float = 0,
+) -> Dict:
+    """
+    Predict likely diseases from pollutant concentrations.
+    Returns per-pollutant status and a consolidated disease list.
+    """
+    triggered: List[Dict] = []
+    all_diseases: List[str] = []
+
+    checks = [
+        ("pm25",  pm25,  POLLUTANT_DISEASE_MAP["pm25"]["threshold"]),
+        ("pm10",  pm10,  POLLUTANT_DISEASE_MAP["pm10"]["threshold"]),
+        ("no2",   no2,   POLLUTANT_DISEASE_MAP["no2"]["threshold"]),
+        ("so2",   so2,   POLLUTANT_DISEASE_MAP["so2"]["threshold"]),
+        ("co",    co,    POLLUTANT_DISEASE_MAP["co"]["threshold_raw_ugm3"]),  # µg/m³ from OWM
+        ("o3",    o3,    POLLUTANT_DISEASE_MAP["o3"]["threshold"]),
+    ]
+
+    for key, value, threshold in checks:
+        info = POLLUTANT_DISEASE_MAP[key]
+        is_harmful = value is not None and value > 0 and float(value) > threshold
+        if is_harmful:
+            triggered.append({
+                "pollutant": key.upper().replace("PM25", "PM2.5"),
+                "value": round(float(value), 2),
+                "threshold": threshold,
+                "unit": info["unit"],
+                "diseases": info["diseases"],
+                "description": info["description"],
+            })
+            for d in info["diseases"]:
+                if d not in all_diseases:
+                    all_diseases.append(d)
+
+    return {
+        "triggered_pollutants": triggered,
+        "predicted_diseases": all_diseases,
+        "has_harmful_pollutants": len(triggered) > 0,
+    }
 
 class HealthRiskPredictor:
     def __init__(self):
@@ -48,6 +140,7 @@ class HealthRiskPredictor:
         no2: float = 0,
         so2: float = 0,
         o3: float = 0,
+        co: float = 0,
         temperature: float = 25,
         humidity: float = 50,
         wind_speed: float = 5,
@@ -56,7 +149,8 @@ class HealthRiskPredictor:
         is_smoker: bool = False
     ) -> Dict:
         """
-        Predict health risk based on AQI data and user profile
+        Predict health risk based on AQI data and user profile.
+        Also predicts diseases from pollutant concentrations.
         """
         
         # Load model if not loaded
@@ -82,9 +176,15 @@ class HealthRiskPredictor:
         # Final risk level after adjustment
         risk_level = self._get_risk_level(adjusted_score)
         
+        # ── Disease prediction from pollutant levels ──────────────────────
+        disease_info = get_diseases_from_pollutants(
+            pm25=pm25, pm10=pm10, no2=no2, so2=so2, co=co, o3=o3
+        )
+        
         # Generate recommendations
         recommendations = await self._generate_recommendations(
-            risk_level, aqi, age, health_conditions, is_smoker
+            risk_level, aqi, age, health_conditions, is_smoker,
+            predicted_diseases=disease_info["predicted_diseases"]
         )
         
         # Check if alert needed
@@ -96,7 +196,11 @@ class HealthRiskPredictor:
             "base_risk_score": round(base_risk_score, 2),
             "recommendations": recommendations,
             "alert_message": alert_message,
-            "should_notify": risk_level in ["High", "Severe"]
+            "should_notify": risk_level in ["High", "Severe"],
+            # ── New disease fields ──────────────────────────────────────
+            "predicted_diseases": disease_info["predicted_diseases"],
+            "triggered_pollutants": disease_info["triggered_pollutants"],
+            "has_harmful_pollutants": disease_info["has_harmful_pollutants"],
         }
     
     def _ml_predict(self, aqi, pm10, pm25, no2, so2, o3, temp, humidity, wind):
@@ -205,7 +309,8 @@ class HealthRiskPredictor:
         aqi: float,
         age: Optional[int],
         health_conditions: Optional[List[str]],
-        is_smoker: bool
+        is_smoker: bool,
+        predicted_diseases: Optional[List[str]] = None,
     ) -> List[str]:
         """Generate personalized health recommendations dynamically using Gemini API"""
         try:
@@ -213,16 +318,19 @@ class HealthRiskPredictor:
             import google.generativeai as genai
             genai.configure(api_key=os.getenv("GEMINI_API_KEY", ""))
             model = genai.GenerativeModel("gemini-2.5-flash")
-            
+
+            disease_str = ", ".join(predicted_diseases) if predicted_diseases else "None"
             prompt = (
                 f"You are a medical AI assistant providing air quality health recommendations.\n"
                 f"Context:\n"
                 f"Risk Level: {risk_level}\n"
                 f"AQI (Air Quality Index): {aqi}\n"
                 f"User Age: {age if age else 'Unknown'}\n"
-                f"Health Conditions: {', '.join(health_conditions) if health_conditions else 'None'}\n"
+                f"Pre-existing Health Conditions: {', '.join(health_conditions) if health_conditions else 'None'}\n"
+                f"Predicted Pollution-Related Diseases: {disease_str}\n"
                 f"Smoker: {'Yes' if is_smoker else 'No'}\n\n"
                 f"Generate exactly 4-6 bullet points of actionable, highly personalized health advice based on this exact condition mix. "
+                f"If there are predicted diseases, include specific advice for managing those diseases under the current AQI. "
                 f"Return ONLY the plain text items separated by newlines, with NO markdown formatting, NO bullet point asterisks, and NO introductory text. Each line should be one tip."
             )
             
